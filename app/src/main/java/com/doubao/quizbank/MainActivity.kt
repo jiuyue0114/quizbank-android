@@ -56,6 +56,7 @@ private val AMBER = Color(0xFFE65100)
 private val STAGES = listOf("全部", "小学", "初中", "高中")
 private val LETTERS = listOf("A", "B", "C", "D", "E", "F")
 private val DURATIONS = listOf(0, 5, 10, 15, 20, 30, 45, 60)
+private val SOURCES = listOf("core" to "精编题库", "big" to "扩充10万", "gen" to "无限生成")
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,6 +74,9 @@ private fun QuizApp() {
 
     var questions by remember { mutableStateOf(Bank.load(ctx)) }
     var bankLabel by remember { mutableStateOf(Bank.label(ctx)) }
+    // core=精编题库 / big=随包扩充题库 / gen=运行时无限生成
+    var source by remember { mutableStateOf("core") }
+    val bigTotal = remember { if (BigBank.available(ctx)) BigBank.total(ctx) else 0 }
     var page by remember { mutableStateOf("home") }
     var queue by remember { mutableStateOf<List<Question>>(emptyList()) }
     var minutes by remember { mutableIntStateOf(0) }
@@ -88,6 +92,58 @@ private fun QuizApp() {
         queue = list
         minutes = limitMinutes
         page = "quiz"
+    }
+
+    fun subjectsOf(stage: String): List<String> = when (source) {
+        "big" -> listOf("全部") + BigBank.subjects(ctx, stage).map { it.first }
+        "gen" -> listOf("全部") + GenBank.subjects
+        else -> listOf("全部") + questions
+            .filter { stage == "全部" || it.stage == stage }
+            .map { it.subject }.distinct().sorted()
+    }
+
+    fun countOf(stage: String, subject: String): Int = when (source) {
+        "big" -> {
+            val stages = if (stage == "全部") listOf("小学", "初中", "高中") else listOf(stage)
+            stages.sumOf { st ->
+                BigBank.subjects(ctx, st)
+                    .filter { subject == "全部" || it.first == subject }
+                    .sumOf { it.second }
+            }
+        }
+        "gen" -> 200_000_000
+        else -> questions.count {
+            (stage == "全部" || it.stage == stage) && (subject == "全部" || it.subject == subject)
+        }
+    }
+
+    fun buildPool(stage: String, subject: String, size: Int): List<Question> = when (source) {
+        "big" -> {
+            val stages = if (stage == "全部") listOf("小学", "初中", "高中") else listOf(stage)
+            val groups = stages.flatMap { st ->
+                BigBank.subjects(ctx, st)
+                    .filter { subject == "全部" || it.first == subject }
+                    .map { st to it.first }
+            }
+            val out = ArrayList<Question>()
+            var guard = 0
+            while (groups.isNotEmpty() && out.size < size && guard < 80) {
+                guard++
+                val g = groups.random()
+                out.addAll(BigBank.pick(ctx, g.first, g.second, minOf(6, size - out.size)))
+            }
+            out.distinctBy { it.id }.take(size)
+        }
+        "gen" -> GenBank.pick(
+            if (subject == "全部") GenBank.subjects.random() else subject,
+            size
+        )
+        else -> {
+            val pool = questions.filter {
+                (stage == "全部" || it.stage == stage) && (subject == "全部" || it.subject == subject)
+            }
+            if (size >= pool.size) pool.shuffled() else pool.shuffled().take(size)
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -111,10 +167,20 @@ private fun QuizApp() {
 
     when (page) {
         "home" -> HomeScreen(
-            all = questions,
-            bankLabel = bankLabel,
+            bankInfo = when (source) {
+                "big" -> "扩充题库 · $bigTotal 题 · 随包离线可用"
+                "gen" -> "无限生成 · 参数现场出题，亿级组合"
+                else -> "$bankLabel · ${questions.size} 题 · 只给参考答案，不代答不提交"
+            },
+            source = source,
+            bigAvailable = bigTotal > 0,
+            bigTotal = bigTotal,
+            coreTotal = questions.size,
             wrongCount = wrongIds.size,
-            onStart = { list, mins -> start(list, mins) },
+            subjectsOf = { st -> subjectsOf(st) },
+            countOf = { st, sj -> countOf(st, sj) },
+            onSourceChange = { source = it },
+            onStart = { st, sj, size, mins -> start(buildPool(st, sj, size), mins) },
             onReviewWrong = { start(questions.filter { it.id in wrongIds }, 0) },
             onImport = { picker.launch(arrayOf("application/json", "text/plain", "*/*")) },
             onRestore = {
@@ -143,10 +209,16 @@ private fun QuizApp() {
 
 @Composable
 private fun HomeScreen(
-    all: List<Question>,
-    bankLabel: String,
+    bankInfo: String,
+    source: String,
+    bigAvailable: Boolean,
+    bigTotal: Int,
+    coreTotal: Int,
     wrongCount: Int,
-    onStart: (List<Question>, Int) -> Unit,
+    subjectsOf: (String) -> List<String>,
+    countOf: (String, String) -> Int,
+    onSourceChange: (String) -> Unit,
+    onStart: (String, String, Int, Int) -> Unit,
     onReviewWrong: () -> Unit,
     onImport: () -> Unit,
     onRestore: () -> Unit,
@@ -156,9 +228,13 @@ private fun HomeScreen(
     var size by remember { mutableIntStateOf(20) }
     var minutes by remember { mutableIntStateOf(0) }
 
-    val byStage = all.filter { stage == "全部" || it.stage == stage }
-    val subjects = listOf("全部") + byStage.map { it.subject }.distinct().sorted()
-    val pool = byStage.filter { subject == "全部" || it.subject == subject }
+    LaunchedEffect(source, stage) {
+        if (subject != "全部" && subject !in subjectsOf(stage)) subject = "全部"
+    }
+
+    val subjects = subjectsOf(stage)
+    val count = countOf(stage, subject)
+    val sizeLabel = if (size == 9999) "全部" else "$size 题"
 
     Scaffold { inner ->
         Column(
@@ -171,12 +247,40 @@ private fun HomeScreen(
             Text("全科题库练习", fontSize = 26.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
             Text(
-                "$bankLabel · ${all.size} 题 · 只给参考答案，不代答不提交",
+                bankInfo,
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
+            Text("题源", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(SOURCES) { s ->
+                    val enabled = when (s.first) {
+                        "big" -> bigAvailable
+                        else -> true
+                    }
+                    FilterChip(
+                        selected = source == s.first,
+                        enabled = enabled,
+                        onClick = { onSourceChange(s.first) },
+                        label = { Text(s.second) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                when (source) {
+                    "big" -> "随包携带的扩充题库，离线可用，按科目随机抽题。"
+                    "gen" -> "不占存储：每道题按参数现场生成，答案现算，适合反复刷。"
+                    else -> "手写精编题，覆盖各学段主干知识点。"
+                },
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(12.dp))
             Text("学段", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -233,7 +337,8 @@ private fun HomeScreen(
 
             Spacer(Modifier.height(16.dp))
             Text(
-                "当前可选 ${pool.size} 题" + if (minutes > 0) " · 限时 $minutes 分钟" else " · 不限时",
+                "当前可选 $count 题 · 本轮 $sizeLabel" +
+                    if (minutes > 0) " · 限时 $minutes 分钟" else " · 不限时",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -241,11 +346,11 @@ private fun HomeScreen(
 
             Button(
                 onClick = {
-                    val picked = if (size >= pool.size) pool.shuffled() else pool.shuffled().take(size)
-                    onStart(picked, minutes)
+                    val want = if (size == 9999) minOf(count, 200) else size
+                    onStart(stage, subject, want, minutes)
                 },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = pool.isNotEmpty()
+                enabled = count > 0
             ) {
                 Text("开始练习", fontSize = 16.sp)
             }
@@ -283,7 +388,7 @@ private fun HomeScreen(
                     Text("怎么用", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "① 选题、选时长 → 自己作答 → 点“查看参考答案”\n" +
+                        "① 选题源、学段、科目、题量、时长 → 自己作答 → 点“查看参考答案”\n" +
                             "② 答错自动进错题本，可单独重做\n" +
                             "③ 答案与解析只用于自学核对",
                         fontSize = 12.sp,
