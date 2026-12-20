@@ -31,6 +31,11 @@ android {
         jvmTarget = "17"
     }
 
+    // 题库按行随机读取，必须不压缩打包，否则 openFd 拿不到可用偏移
+    androidResources {
+        noCompress += listOf("ndjson", "json")
+    }
+
     buildFeatures {
         compose = true
     }

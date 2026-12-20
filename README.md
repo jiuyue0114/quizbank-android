@@ -1,88 +1,116 @@
-> 小学—高中全科题库练习 App。离线、零权限、**只给参考答案与解析，不代答、不自动提交**。
+# 全科题库练习（Android）
 
-## 这是什么
+一个纯本地、离线可用的刷题 App：小学—初中—高中，只给参考答案与解析，不代答、不联网提交。题库可自由迭代。
 
-一个自己写题、自己刷题的安卓 App（Kotlin + Jetpack Compose），题库存在手机本地，不联网、不埋点、不申请任何权限。
+包名 `com.doubao.quizbank`，minSdk 26，targetSdk 35，Kotlin + Jetpack Compose，无任何第三方依赖。
 
-| 功能 | 说明 |
-| --- | --- |
-| 选题 | 学段（小学/初中/高中）→ 科目 → 题量（10 / 20 / 50 / 全部） |
-| 时长自由选 | 不限时、5、10、15、20、30、45、60 分钟；到点自动收卷 |
-| 答题 | 自己选，点“查看参考答案”后绿/红标出对错并展开解析 |
-| 错题本 | 答错自动入库，可一键重做；答对后自动移出 |
-| 题库迭代 | 导入 JSON 整体替换题库，或“恢复内置”，不用重装 App |
+## 三种题源
 
-## 题库
+| 题源 | 规模 | 存储 | 说明 |
+|---|---|---|---|
+| 精编题库 | 1,021 题 | assets/bank.json（316KB） | 手写稿，覆盖各学段主干知识点 |
+| 扩充题库 | **101,196 题** | assets/gen/（25MB，NDJSON） | 随包离线，按学段/科目随机抽题 |
+| 无限生成 | 亿级组合 | **0 字节** | 运行时按参数出题，答案现算 |
 
-完整题库 1021 题，学段分布：小学 364 / 初中 462 / 高中 195；科目：数学 347、英语 175、地理 118、语文 104、化学 78、历史 72、物理 63、生物 33、道德与法治 19、科学 12。
+首页可切换题源，学段 × 科目 × 题量（10/20/50/全部）× 时长（不限时 / 5–60 分）自由组合。
 
-由于仓库只适合放文本，**仓库自带的 `app/src/main/assets/bank.json` 是 69 道分层样例题**（每个学段-科目组抽 3 题），直接 clone 就能编译运行。拿全量 1021 题有两种方式：
+## 扩充题库的规模与分布
 
-1. 从 APK 里取（一条命令）：
-```bash
-python3 tools/extract_bank_from_apk.py 全科题库练习-1021题.apk -o app/src/main/assets/bank.json
+| 学段 | 题量 |
+|---|---|
+| 小学 | 37,216 |
+| 初中 | 34,855 |
+| 高中 | 29,125 |
+
+| 科目 | 题量 |
+|---|---|
+| 数学 | 75,000 |
+| 物理 | 13,500 |
+| 化学 | 11,500 |
+| 历史 | 527 |
+| 英语 | 272 |
+| 地理 | 261 |
+| 语文 | 103 |
+| 生物 | 33 |
+
+生成时做三项校验，异常 0 题：四选项互不重复、答案下标不越界、题干去重。
+
+**为什么数学占比高**：数值型题目可以由算式和参数区间无限扩张；文科必须有真实语料（古诗文、词表、常识条目）才能出题，凭空生成会变成假题。所以扩充库以数理化为主，文科靠精编题库补。
+
+## 为什么不做“一亿道实体题”
+
+一道四选一题（题干 + 4 选项 + 答案 + 解析）约 310 字节：
+
+- 1 亿题 ≈ 31 GB，手机装不下，SQLite 索引还要再吃 15–20 GB；
+- 全国十年高考真题总量只有几十万道，“一亿道真题”在现实中不存在；
+- 按每天 100 题算，1 亿题要做 2,740 年。
+
+所以走两条并行路线：随包 10 万实体题（可离线、可检索、有解析）+ 运行时亿级生成（不占存储、答案现算）。
+
+## 目录结构
+
 ```
-2. 自己重新生成：
-```bash
-python3 tools/gen_bank.py --out /tmp/gen.json
-python3 tools/merge_bank.py --base app/src/main/assets/bank.json /tmp/gen.json --out app/src/main/assets/bank.json
+app/src/main/
+├── assets/
+│   ├── bank.json               # 精编 1021 题
+│   └── gen/
+│       ├── bank.ndjson         # 扩充 101,196 题，一行一题
+│       ├── meta.json           # 总数 / 学段 / 科目 / 学段-科目 分布
+│       └── groups.json         # 每个 学段|科目 对应的行号列表
+└── java/com/doubao/quizbank/
+    ├── Bank.kt                 # 精编题库加载与 SAF 导入
+    ├── BigBank.kt              # NDJSON 随机读取（行偏移 + 频道定位）
+    ├── GenBank.kt              # 运行时出题（数理化模板族）
+    └── MainActivity.kt         # 首页 / 答题 / 结果 三屏
+tools/
+├── gen_big.py                  # 扩充题库生成器
+├── gen_bank.py                 # 早期小样例题生成
+├── merge_bank.py               # 合并多个题库文件
+└── extract_bank_from_apk.py    # 从旧 APK 里反解题库
 ```
 
-### 题库字段
+## 关键实现点
 
-```json
-[
- {
-  "id": "Q0001",
-  "stage": "小学",
-  "subject": "数学",
-  "grade": "三年级",
-  "type": "single",
-  "stem": "一箱苹果有48个，平均分给6个小朋友，每人分到多少个？",
-  "options": ["6个", "8个", "9个", "12个"],
-  "answer": [1],
-  "explanation": "48÷6=8。"
- }
-]
+**为什么 NDJSON + 行偏移**：10 万题全解析进内存要 60MB 以上。改成一行一题、按行偏移随机定位后，取 20 题只读 20 行，冷启动峰值内存不到 2MB。
+
+**必须关闭资源压缩**：`app/build.gradle.kts` 里
+
+```kotlin
+androidResources { noCompress += listOf("ndjson", "json") }
 ```
 
-`answer` 是正确选项的**下标**（0 起），多选就写多个；`type` 支持 `single` / `multiple`。导入时 App 会校验，少于 5 题或字段不对会拒收。
+否则 `AssetManager.openFd()` 拿不到真实偏移。
+
+**App 端取题**：`BigBank.pick()` 按 groups.json 取行号 → 随机 → `FileInputStream.channel.position(offset)` 定位 → 只解码该行 UTF-8。
 
 ## 构建
 
-需要 JDK 17 + Android SDK（platform 35、build-tools 35.0.0）+ Gradle 8.13。
+```bash
+export JAVA_HOME=$HOME/android/jdk17
+export ANDROID_HOME=$HOME/android/sdk
+gradle assembleDebug     # 产物约 34MB
+```
+
+## 重新生成扩充题库
 
 ```bash
-export JAVA_HOME=/path/to/jdk17
-export ANDROID_HOME=/path/to/android-sdk
-gradle assembleDebug
-# 产物：app/build/outputs/apk/debug/app-debug.apk
+python3 tools/gen_big.py --out-dir app/src/main/assets/gen --seed 20261220 --min-group 25
 ```
 
-`local.properties` 需自己建，内容 `sdk.dir=/path/to/android-sdk`（已在 .gitignore）。
+- `--min-group`：题量不足 N 的“学段|科目”整组剔除，避免残组；
+- `--limit`：只生成前 N 题，用于调试；
+- 输出后同步写入 `meta.json` 与 `groups.json`。
 
-## 目录
+## 题库格式
 
-```
-app/src/main/assets/bank.json          题库（仓库内为 69 题样例）
-app/src/main/java/.../Bank.kt          题库解析、导入与恢复内置
-app/src/main/java/.../MainActivity.kt  首页 / 答题页 / 结果页、时长、错题本
-tools/gen_bank.py                      母题生成器（数据表 + 算式，可加行扩题）
-tools/merge_bank.py                    多题源合并（支持 txt 里的 A.选项 / 答案：A）
-tools/extract_bank_from_apk.py         从 APK 扒出完整题库
+```json
+{"id":"小学-数学-000001","stage":"小学","subject":"数学","grade":"","type":"single","stem":"计算：24×13=？","options":["312","336","324","288"],"answer":[0],"explanation":"24×13=312。"}
 ```
 
-## 加题
-
-* **改表批量出题**：`tools/gen_bank.py` 里的 `PROVINCE_ABBR`、`CAPITALS`、`ELEMENTS`、`YEARS`、`IDIOMS` 等字典直接加行；算式类调 `range()` 数量。生成器内置去重与“四选项不重复、答案不越界”校验。
-* **用自己的题源**：`tools/merge_bank.py` 吃 `.txt`，一块一题，选项写 `A. …`，答案写 `答案：A` / `【答案】AC` / `答案：对`。
+App 内“导入题库”接受同样结构的 JSON 数组（至少 5 题），导入后整体替换内置题库，“恢复内置”可撤回。
 
 ## 边界
 
-* 没有自动答题、自动提交、浏览器/ADB 自动化，也不提供任何绕过考试或竞赛风控的手段。
-* 不收录他人平台的付费题库，题库请用自己的题源或获授权内容。
-* debug 签名包，自己装没问题，不能上应用商店。
-
-## License
-
-个人学习使用；商业使用请联系仓库作者。
+- 只给参考答案，不做代答、代交作业，不接入任何在线答题平台；
+- 不含也不会抓取他方付费题库或未授权真题扫描件；要加真题，请自行把授权文件按上面的 JSON 结构放进来；
+- 本仓库不放 APK 与 25MB 题库二进制，只放源码与生成脚本，安装包另行分发。
