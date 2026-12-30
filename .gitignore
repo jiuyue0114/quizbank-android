@@ -3,5 +3,8 @@ build/
 local.properties
 *.iml
 .idea/
+.kotlin/
+__pycache__/
+*.pyc
+app/build/
 *.apk
-*.zip
